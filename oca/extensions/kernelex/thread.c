@@ -725,39 +725,65 @@ GetProcessIdOfThread(
     return HandleToUlong (ThreadBasic.ClientId.UniqueProcess);
 }
 
-BOOL 
-WINAPI 
+BOOL
+WINAPI
+DECLSPEC_HOTPATCH
 GetThreadInformation(
-	HANDLE ProcessHandle, 
-	THREADINFOCLASS ThreadInformationClass,
-	PVOID ThreadInformation, 
-	DWORD ThreadInformationSize
-)
+    _In_ HANDLE hThread,
+    _In_ THREAD_INFORMATION_CLASS ThreadInformationClass,
+    _Out_writes_bytes_(ThreadInformationSize) LPVOID ThreadInformation,
+    _In_ DWORD ThreadInformationSize)
 {
-   // BOOL result = FALSE; // esi@2
-   // NTSTATUS status; // eax@3
-
-   // if ( ThreadInformationClass )
-   // {
-    // BaseSetLastNTError(STATUS_INVALID_PARAMETER);
-	// return FALSE;
-   // }
-   // else
-   // {
-    // status = NtQueryInformationProcess(
-               // ProcessHandle,
-               // ProcessDebugPort|0x20,
-               // ThreadInformation,
-               // ThreadInformationSize,
-               // 0);
-    // if ( NT_SUCCESS(status) )
-      // result = TRUE;
-    // else
-      // BaseSetLastNTError(status);
-   // }
-   // return result;
-   SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-   return FALSE;
+    NTSTATUS Status;
+    if (ThreadInformation == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    switch (ThreadInformationClass)
+    {
+        case ThreadMemoryPriority:
+        {
+            if (ThreadInformationSize != sizeof(ULONG))
+            {
+                SetLastError(ERROR_BAD_LENGTH);
+                return FALSE;
+            }
+            Status = NtQueryInformationThread(hThread,
+                                              ThreadPagePriority,
+                                              ThreadInformation,
+                                              ThreadInformationSize,
+                                              NULL);
+            break;
+        }
+        case ThreadAbsoluteCpuPriority:
+        {
+            if (ThreadInformationSize != sizeof(ULONG))
+            {
+                SetLastError(ERROR_BAD_LENGTH);
+                return FALSE;
+            }
+            Status = NtQueryInformationThread(hThread,
+                                              ThreadActualBasePriority,
+                                              ThreadInformation,
+                                              ThreadInformationSize,
+                                              NULL);
+            break;
+        }
+        default:
+        {
+            /* Windows does not answer the throttling state either */
+            DPRINT1("Unsupported class %d\n", ThreadInformationClass);
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+    return TRUE;
 }
 
 /***********************************************************************
