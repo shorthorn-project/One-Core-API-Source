@@ -293,6 +293,346 @@ BOOL DeleteFromRegistry(CString m_Filename)
 }
 
 
+/*
+ * Wined3D support
+ *
+ * The files are copied from %SystemRoot%\System32\wined3d to the
+ * directory containing the executable.  The checkbox state is derived
+ * from the presence of the Wined3D files in the destination directory.
+ *
+ * We deliberately keep the list of files in the source directory and
+ * remove only files that also exist in that source directory.  This avoids
+ * deleting unrelated DLLs from the target application directory.
+ */
+
+static BOOL GetWined3dSourceDirectory(CString& Directory)
+{
+    DWORD Length;
+    DWORD Returned;
+    CString Root;
+
+    Length = GetWindowsDirectory(NULL, 0);
+    if (!Length)
+        return FALSE;
+
+    LPWSTR Buffer = Root.GetBuffer(Length + 1);
+    Returned = GetWindowsDirectoryW(Buffer, Length + 1);
+    if (!Returned || Returned >= Length + 1)
+    {
+        Root.ReleaseBufferSetLength(0);
+        return FALSE;
+    }
+
+    Root.ReleaseBufferSetLength(Returned);
+
+    Directory = Root;
+    Directory += L"\\System32\\wined3d";
+
+    return TRUE;
+}
+
+static BOOL GetWined3dTargetDirectory(PCWSTR Filename, CString& Directory)
+{
+    WCHAR Buffer[MAX_PATH * 2];
+    WCHAR* FilePart;
+
+    if (!Filename || !Filename[0])
+        return FALSE;
+
+    StringCchCopyW(Buffer, _countof(Buffer), Filename);
+
+    FilePart = PathFindFileNameW(Buffer);
+    if (FilePart == Buffer)
+        return FALSE;
+
+    *FilePart = 0;
+    Directory = Buffer;
+
+    while (Directory.GetLength() > 3 &&
+           (Directory[Directory.GetLength() - 1] == L'\\' ||
+            Directory[Directory.GetLength() - 1] == L'/'))
+    {
+        Directory = Directory.Left(Directory.GetLength() - 1);
+    }
+
+    return Directory.GetLength() != 0;
+}
+
+static BOOL CopyWined3dDirectoryRecursive(PCWSTR SourceDirectory,
+                                          PCWSTR TargetDirectory)
+{
+    WIN32_FIND_DATAW FindData;
+    HANDLE hFind;
+    CString SearchPath;
+    CString SourcePath;
+    CString TargetPath;
+    BOOL Success = TRUE;
+
+    SearchPath = SourceDirectory;
+    SearchPath += L"\\*";
+
+    hFind = FindFirstFileW(SearchPath, &FindData);
+    if (hFind == INVALID_HANDLE_VALUE)
+    {
+        ACDBG(L"FindFirstFile failed for Wined3D source '%s': %lu\r\n",
+              SourceDirectory, GetLastError());
+        return FALSE;
+    }
+
+    do
+    {
+        if (!wcscmp(FindData.cFileName, L".") ||
+            !wcscmp(FindData.cFileName, L".."))
+            continue;
+
+        SourcePath = SourceDirectory;
+        SourcePath += L"\\";
+        SourcePath += FindData.cFileName;
+
+        TargetPath = TargetDirectory;
+        TargetPath += L"\\";
+        TargetPath += FindData.cFileName;
+
+        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (!CreateDirectoryW(TargetPath, NULL))
+            {
+                DWORD Error = GetLastError();
+                if (Error != ERROR_ALREADY_EXISTS)
+                {
+                    ACDBG(L"CreateDirectory failed for '%s': %lu\r\n",
+                          TargetPath, Error);
+                    Success = FALSE;
+                    continue;
+                }
+            }
+
+            if (!CopyWined3dDirectoryRecursive(SourcePath, TargetPath))
+                Success = FALSE;
+        }
+        else
+        {
+            /*
+             * COPY_FILE_FAIL_IF_EXISTS is intentionally not used.  If a file
+             * already exists, CopyFileW replaces it.  This is the expected
+             * behavior when enabling Wined3D.
+             */
+            if (!CopyFileW(SourcePath, TargetPath, FALSE))
+            {
+                ACDBG(L"CopyFile failed: '%s' -> '%s': %lu\r\n",
+                      SourcePath, TargetPath, GetLastError());
+                Success = FALSE;
+            }
+            else
+            {
+                ACDBG(L"Copied Wined3D file: '%s' -> '%s'\r\n",
+                      SourcePath, TargetPath);
+            }
+        }
+
+    } while (FindNextFileW(hFind, &FindData));
+
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+        Success = FALSE;
+
+    FindClose(hFind);
+    return Success;
+}
+
+static BOOL DeleteWined3dDirectoryRecursive(PCWSTR SourceDirectory,
+                                            PCWSTR TargetDirectory)
+{
+    WIN32_FIND_DATAW FindData;
+    HANDLE hFind;
+    CString SearchPath;
+    CString SourcePath;
+    CString TargetPath;
+    BOOL Success = TRUE;
+
+    SearchPath = SourceDirectory;
+    SearchPath += L"\\*";
+
+    hFind = FindFirstFileW(SearchPath, &FindData);
+    if (hFind == INVALID_HANDLE_VALUE)
+    {
+        /*
+         * If the source disappeared, there is nothing reliable to identify
+         * as a Wined3D file.  Do not remove anything from the target.
+         */
+        ACDBG(L"FindFirstFile failed for Wined3D source '%s': %lu\r\n",
+              SourceDirectory, GetLastError());
+        return FALSE;
+    }
+
+    do
+    {
+        if (!wcscmp(FindData.cFileName, L".") ||
+            !wcscmp(FindData.cFileName, L".."))
+            continue;
+
+        SourcePath = SourceDirectory;
+        SourcePath += L"\\";
+        SourcePath += FindData.cFileName;
+
+        TargetPath = TargetDirectory;
+        TargetPath += L"\\";
+        TargetPath += FindData.cFileName;
+
+        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (!DeleteWined3dDirectoryRecursive(SourcePath, TargetPath))
+                Success = FALSE;
+
+            /*
+             * Remove the directory only if it is now empty.  Failure is not
+             * considered fatal because the directory may contain unrelated
+             * files.
+             */
+            if (RemoveDirectoryW(TargetPath))
+            {
+                ACDBG(L"Removed Wined3D directory: '%s'\r\n", TargetPath);
+            }
+        }
+        else
+        {
+            /*
+             * Only delete the target file if it exists.  Since the traversal
+             * is based on the authoritative System32\wined3d tree, unrelated
+             * target files are never touched.
+             */
+            DWORD Attributes = GetFileAttributesW(TargetPath);
+
+            if (Attributes != INVALID_FILE_ATTRIBUTES)
+            {
+                if (DeleteFileW(TargetPath))
+                {
+                    ACDBG(L"Deleted Wined3D file: '%s'\r\n", TargetPath);
+                }
+                else
+                {
+                    ACDBG(L"DeleteFile failed for '%s': %lu\r\n",
+                          TargetPath, GetLastError());
+                    Success = FALSE;
+                }
+            }
+        }
+
+    } while (FindNextFileW(hFind, &FindData));
+
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+        Success = FALSE;
+
+    FindClose(hFind);
+    return Success;
+}
+
+static BOOL Wined3dFilesPresent(PCWSTR Filename)
+{
+    CString SourceDirectory;
+    CString TargetDirectory;
+    WIN32_FIND_DATAW FindData;
+    HANDLE hFind;
+    CString SearchPath;
+    CString TargetPath;
+
+    if (!GetWined3dSourceDirectory(SourceDirectory))
+        return FALSE;
+
+    if (!GetWined3dTargetDirectory(Filename, TargetDirectory))
+        return FALSE;
+
+    SearchPath = SourceDirectory;
+    SearchPath += L"\\*";
+
+    hFind = FindFirstFileW(SearchPath, &FindData);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    do
+    {
+        if (!wcscmp(FindData.cFileName, L".") ||
+            !wcscmp(FindData.cFileName, L".."))
+            continue;
+
+        TargetPath = TargetDirectory;
+        TargetPath += L"\\";
+        TargetPath += FindData.cFileName;
+
+        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            /*
+             * A directory alone is not enough to consider Wined3D enabled.
+             * The recursive check is handled by checking whether the source
+             * tree has at least one file and the corresponding target exists.
+             */
+            if (GetFileAttributesW(TargetPath) != INVALID_FILE_ATTRIBUTES)
+            {
+                WIN32_FIND_DATAW ChildData;
+                HANDLE hChild;
+                CString ChildSearch;
+
+                ChildSearch = TargetPath;
+                ChildSearch += L"\\*";
+
+                hChild = FindFirstFileW(ChildSearch, &ChildData);
+                if (hChild != INVALID_HANDLE_VALUE)
+                {
+                    do
+                    {
+                        if (wcscmp(ChildData.cFileName, L".") &&
+                            wcscmp(ChildData.cFileName, L".."))
+                        {
+                            FindClose(hChild);
+                            FindClose(hFind);
+                            return TRUE;
+                        }
+                    } while (FindNextFileW(hChild, &ChildData));
+
+                    FindClose(hChild);
+                }
+            }
+        }
+        else if (GetFileAttributesW(TargetPath) != INVALID_FILE_ATTRIBUTES)
+        {
+            FindClose(hFind);
+            return TRUE;
+        }
+
+    } while (FindNextFileW(hFind, &FindData));
+
+    FindClose(hFind);
+    return FALSE;
+}
+
+static BOOL SetWined3dEnabled(PCWSTR Filename, BOOL Enabled)
+{
+    CString SourceDirectory;
+    CString TargetDirectory;
+
+    if (!GetWined3dSourceDirectory(SourceDirectory))
+    {
+        ACDBG(L"Could not locate System32\\wined3d\r\n");
+        return FALSE;
+    }
+
+    if (!GetWined3dTargetDirectory(Filename, TargetDirectory))
+    {
+        ACDBG(L"Could not determine target directory for '%s'\r\n",
+              Filename);
+        return FALSE;
+    }
+
+    ACDBG(L"Wined3D %s: source='%s', target='%s'\r\n",
+          Enabled ? L"enable" : L"disable",
+          SourceDirectory, TargetDirectory);
+
+    if (Enabled)
+        return CopyWined3dDirectoryRecursive(SourceDirectory, TargetDirectory);
+
+    return DeleteWined3dDirectoryRecursive(SourceDirectory, TargetDirectory);
+}
+
+
 CLayerUIPropPage::CLayerUIPropPage()
 : m_AllowPermLayer(FALSE)
 , m_LayerQueryFlags(GPLK_USER)  /* TODO: When do we read from HKLM? */
@@ -300,6 +640,8 @@ CLayerUIPropPage::CLayerUIPropPage()
 , m_OSMode(0)
 , m_RegistryEnabledLayers(0)
 , m_EnabledLayers(0)
+, m_RegistryWined3d(FALSE)
+, m_Wined3d(FALSE)
 {
     CComBSTR title;
     title.LoadString(g_hModule, IDS_COMPAT_TITLE);
@@ -447,6 +789,17 @@ int CLayerUIPropPage::OnSetActive()
     m_RegistryEnabledLayers = 0;
     m_RegistryCustomLayers.RemoveAll();
 
+    /*
+     * Wined3D is intentionally not stored in the compatibility registry.
+     * Its initial state is derived from the files in the executable
+     * directory and then kept as the baseline for HasChanges().
+     */
+    m_RegistryWined3d = Wined3dFilesPresent((PCWSTR)m_Filename);
+    m_Wined3d = m_RegistryWined3d;
+
+    CheckDlgButton(IDC_WINED3DCHECKBOX,
+                   m_Wined3d ? BST_CHECKED : BST_UNCHECKED);
+
     TCHAR regValue[256] = {0};
     if (ReadFromRegistry(regValue, sizeof(regValue), m_Filename))
     {
@@ -526,6 +879,9 @@ BOOL CLayerUIPropPage::HasChanges() const
     if (!ArrayEquals(m_RegistryCustomLayers, m_CustomLayers))
         return TRUE;
 
+    if (m_RegistryWined3d != m_Wined3d)
+        return TRUE;
+
     return FALSE;
 }
 
@@ -535,6 +891,12 @@ int CLayerUIPropPage::OnApply()
     UpdateControls();
 
     BOOL bChecked = (IsDlgButtonChecked(IDC_CHKRUNCOMPATIBILITY) == BST_CHECKED);
+    BOOL wined3dChecked;
+    BOOL wined3dCurrent;
+    BOOL wined3dSuccess;
+
+    wined3dChecked = (IsDlgButtonChecked(IDC_WINED3DCHECKBOX) == BST_CHECKED);
+    wined3dCurrent = Wined3dFilesPresent((PCWSTR)m_Filename);
 
     if (bChecked)
     {
@@ -564,6 +926,38 @@ int CLayerUIPropPage::OnApply()
 
     // Se você escreve também as layers/custom, atualize m_RegistryEnabledLayers
     // e m_RegistryCustomLayers aqui para refletir o que foi gravado.
+
+    /*
+     * Apply Wined3D only when its requested state differs from the current
+     * state.  This prevents unnecessary copying every time Apply is pressed.
+     */
+    wined3dSuccess = TRUE;
+    if (wined3dChecked != wined3dCurrent)
+    {
+        wined3dSuccess = SetWined3dEnabled((PCWSTR)m_Filename,
+                                            wined3dChecked);
+
+        if (!wined3dSuccess)
+        {
+            ACDBG(L"Failed to %s Wined3D for '%s'",
+                  wined3dChecked ? L"enable" : L"disable",
+                  (PCWSTR)m_Filename);
+
+            /*
+             * Do not pretend the page was fully applied.  The Wined3D
+             * checkbox remains in the requested state, and UpdateControls()
+             * will keep Apply enabled if the operation failed.
+             */
+            UpdateControls();
+            return PSNRET_INVALID_NOCHANGEPAGE;
+        }
+    }
+
+    /*
+     * The Wined3D operation succeeded (or there was no Wined3D change),
+     * so the requested checkbox state is now the new baseline.
+     */
+    m_RegistryWined3d = m_Wined3d;
 
     // Notifica alteração ao shell
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, (PCWSTR)m_Filename, NULL);
@@ -612,6 +1006,7 @@ INT_PTR CLayerUIPropPage::DisableControls()
 {
     ::EnableWindow(GetDlgItem(IDC_COMPATIBILITYMODE), 0);
     ::EnableWindow(GetDlgItem(IDC_CHKRUNCOMPATIBILITY), 0);
+    ::EnableWindow(GetDlgItem(IDC_WINED3DCHECKBOX), 0);
     for (size_t n = 0; g_Layers[n].Name; ++n)
         ::EnableWindow(GetDlgItem(g_Layers[n].Id), 0);
     ::EnableWindow(GetDlgItem(IDC_EDITCOMPATIBILITYMODES), 0);
@@ -624,7 +1019,12 @@ void CLayerUIPropPage::UpdateControls()
     BOOL ModeEnabled = IsDlgButtonChecked(IDC_CHKRUNCOMPATIBILITY);
     if (ModeEnabled)
         m_OSMode = ComboBox_GetCurSel(GetDlgItem(IDC_COMPATIBILITYMODE))+1;
+
+    m_Wined3d =
+        (IsDlgButtonChecked(IDC_WINED3DCHECKBOX) == BST_CHECKED);
+
     ::EnableWindow(GetDlgItem(IDC_COMPATIBILITYMODE), ModeEnabled);
+    ::EnableWindow(GetDlgItem(IDC_WINED3DCHECKBOX), m_AllowPermLayer);
 
     for (size_t n = 0; g_Layers[n].Name; ++n)
     {

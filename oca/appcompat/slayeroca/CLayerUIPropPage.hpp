@@ -65,6 +65,8 @@ protected:
     CString m_Filename;
     BOOL m_IsSfcProtected;
     BOOL m_AllowPermLayer;
+    BOOL m_RegistryWined3d;
+    BOOL m_Wined3d;	
     DWORD m_LayerQueryFlags;
     DWORD m_RegistryOSMode, m_OSMode;
     DWORD m_RegistryEnabledLayers, m_EnabledLayers;
