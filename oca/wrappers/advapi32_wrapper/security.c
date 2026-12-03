@@ -1143,6 +1143,11 @@ ConvertStringSidToSidWImpl( const WCHAR *string, PSID *sid )
     }
 
     *sid = LocalAlloc( 0, size );
+    if (!*sid)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
 
     if (!parse_sid( string, NULL, *sid, &size ))
     {
