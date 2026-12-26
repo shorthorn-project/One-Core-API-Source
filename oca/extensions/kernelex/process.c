@@ -1114,6 +1114,16 @@ GetLogicalProcessorInformationEx(
     if (WantNode) Needed += NodeSize;
     if (WantGroup) Needed += GroupSize;
 
+    // HACK HACK: 
+    // If there's nothing to return (like RelationCache)
+    // just return TRUE with 0 bytes instead of throwing ERROR_INSUFFICIENT_BUFFER
+    // and making some shitty caller loop 0-byte allocs
+    if (Needed == 0)
+    {
+        *ReturnedLength = 0;
+        return TRUE;
+    }
+
     if (!Buffer || *ReturnedLength < Needed)
     {
         *ReturnedLength = Needed;
@@ -1154,6 +1164,7 @@ GetLogicalProcessorInformationEx(
         NEXT_ENTRY(NodeSize);
         Entry->Relationship = RelationNumaNode;
         Entry->NumaNode.NodeNumber = 0;
+        Entry->NumaNode.GroupCount = 1; // Don't ask me why...
         Entry->NumaNode.GroupMask.Mask = ActiveMask;
         Entry->NumaNode.GroupMask.Group = 0;
     }

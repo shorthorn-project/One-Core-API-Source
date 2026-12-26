@@ -57,7 +57,10 @@ typedef struct _CACHE_DESCRIPTOR {
 
 typedef struct _NUMA_NODE_RELATIONSHIP {
   ULONG NodeNumber;
-  UCHAR Reserved[20];
+  // HACK HACK:
+  // GroupCount takes 2 bytes out of the old Reserved[20] - keeping 20 shifts GroupMask by +4/+8 bytes
+  // so ConcRT apps like Telegram Desktop read mask and then keep crashing with ACCESS_VIOLATION because see 0 NUMA nodes
+  UCHAR Reserved[18];
   USHORT GroupCount;
   union {
     GROUP_AFFINITY GroupMask;
@@ -71,7 +74,10 @@ typedef struct _CACHE_RELATIONSHIP {
   USHORT LineSize;
   ULONG CacheSize;
   PROCESSOR_CACHE_TYPE Type;
-  UCHAR Reserved[20];
+  // HACK HACK:
+  // GroupCount takes 2 bytes out of the old Reserved[20] - keeping 20 shifts GroupMask by +4/+8 bytes
+  // so ConcRT apps like Telegram Desktop read mask and then keep crashing with ACCESS_VIOLATION because see 0 NUMA nodes
+  UCHAR Reserved[18];
   USHORT GroupCount;
   GROUP_AFFINITY GroupMask;
 } CACHE_RELATIONSHIP, *PCACHE_RELATIONSHIP;

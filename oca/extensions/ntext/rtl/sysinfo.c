@@ -574,7 +574,7 @@ static inline BOOL logical_proc_info_add_numa_node(
         dataex->NumaNode.NodeNumber = node_id;
         dataex->NumaNode.GroupMask.Mask = mask;
         dataex->NumaNode.GroupMask.Group = 0;
-		dataex->NumaNode.GroupCount = 0;
+		dataex->NumaNode.GroupCount = 1; // Don't ask me why...
 
         *len += dataex->Size;
     return TRUE;
