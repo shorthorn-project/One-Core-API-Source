@@ -773,7 +773,7 @@ GetThreadInformation(
         default:
         {
             /* Windows does not answer the throttling state either */
-            DPRINT1("Unsupported class %d\n", ThreadInformationClass);
+            DbgPrint("Unsupported class %d\n", ThreadInformationClass);
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
         }
