@@ -63,3 +63,4 @@
 
 #For Bcrypt Hook
 @ stdcall -stub BCryptCreateHashNative(ptr ptr ptr long ptr long long)
+@ stdcall -stub BCryptGenRandomNative(ptr ptr long long)

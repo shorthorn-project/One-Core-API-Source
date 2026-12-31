@@ -50,6 +50,15 @@ BCryptCreateHashNative(
     ULONG flags 
 );
 
+NTSTATUS
+WINAPI
+BCryptGenRandomNative(
+    BCRYPT_ALG_HANDLE hAlgorithm,
+    PUCHAR pbBuffer,
+    ULONG cbBuffer,
+    ULONG dwFlags
+);
+
 static int StringCompareIgnoreCaseByAscii(const char* string1, const char* string2, size_t count)
 {
     wchar_t f, l;
@@ -122,6 +131,50 @@ NTSTATUS WINAPI BCryptHash(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbSecret, ULONG 
   ReturnAndDeallocate:
      RtlFreeHeap(NtCurrentTeb()->Peb->ProcessHeap, 0, pbHashObject);
      return Status;
+}
+
+NTSTATUS
+WINAPI
+BCryptGenRandomInternal(
+    _Inout_opt_ BCRYPT_ALG_HANDLE hAlgorithm,
+    _Out_writes_bytes_(cbBuffer) PUCHAR pbBuffer,
+    _In_ ULONG cbBuffer,
+    _In_ ULONG dwFlags
+)
+{
+    if (dwFlags & ~(BCRYPT_RNG_USE_ENTROPY_IN_BUFFER | BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!pbBuffer)
+        return STATUS_INVALID_PARAMETER;
+
+    /*
+     * Win10 BCRYPT_RNG_ALG_HANDLE (0x81) is a pseudo-handle, not a pointer.
+     * Vista bcrypt.dll dereferences it and crashes with ACCESS_VIOLATION.
+     * Also route BCRYPT_USE_SYSTEM_PREFERRED_RNG through RtlGenRandom so we
+     * avoid Vista SystemPrng calling RegisterWaitForSingleObject, which
+     * deadlocks on LdrpLoaderLock when invoked from DllMain (e.g. Steam).
+     */
+    if (dwFlags & BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    {
+        if (hAlgorithm != NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (cbBuffer == 0)
+            return STATUS_SUCCESS;
+        return RtlGenRandom(pbBuffer, cbBuffer) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    }
+
+    if (hAlgorithm == BCRYPT_RNG_ALG_HANDLE)
+    {
+        if (cbBuffer == 0)
+            return STATUS_SUCCESS;
+        return RtlGenRandom(pbBuffer, cbBuffer) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    }
+
+    if (((ULONG_PTR)hAlgorithm & 1) == 1)
+        return STATUS_INVALID_HANDLE;
+
+    return BCryptGenRandomNative(hAlgorithm, pbBuffer, cbBuffer, dwFlags);
 }
 
 NTSTATUS 

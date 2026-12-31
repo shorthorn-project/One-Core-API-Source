@@ -1,6 +1,7 @@
 add_subdirectory(advapibase)
 add_subdirectory(advapilong)
 add_subdirectory(advapinew)
+add_subdirectory(bcryptbase)
 add_subdirectory(browsebase)
 add_subdirectory(cabiext)
 add_subdirectory(comdlgbase)
